@@ -1,4 +1,4 @@
-/* Chess Coach Lab Web v1.6.0 — Lichess Public API Profile, Interactive Elo Graph, First Game & Match History */
+/* Chess Coach Lab Web v1.7.0 — Lichess Public API Profile, Playstyle & Accuracy Analyzer, Elo Graph, First Game & Match History */
 window.CCL_LICHESS = (() => {
   "use strict";
 
@@ -29,19 +29,18 @@ window.CCL_LICHESS = (() => {
   const perfColor = k => PERF_COLORS[(k || "").toLowerCase()] || "#5eead4";
   const statusVi = s => STATUS_VI[(s || "").toLowerCase()] || s || "";
   const esc = s => String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  const clamp = v => Math.max(12, Math.min(99, Math.round(v)));
 
   function fmtDate(ms) {
     if (!ms) return "—";
     const d = new Date(ms);
-    return `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`;
+    return `${String(d.getDate()).padStart(2,"0")}/${String(d.getMonth()+1).padStart(2,"0")}/${d.getFullYear()}`;
   }
-
   function fmtDateTime(ms) {
     if (!ms) return "—";
     const d = new Date(ms);
-    return `${fmtDate(ms)} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+    return `${fmtDate(ms)} ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`;
   }
-
   function fmtPlayTime(sec) {
     if (!sec) return "0 giờ";
     const h = Math.floor(sec / 3600), d = Math.floor(h / 24), rh = h % 24;
@@ -49,7 +48,6 @@ window.CCL_LICHESS = (() => {
     const m = Math.floor((sec % 3600) / 60);
     return h > 0 ? `${h} giờ ${m} phút` : `${m} phút`;
   }
-
   function fmtSeen(ms, online) {
     if (online) return "Đang trực tuyến";
     if (!ms) return "Không rõ";
@@ -62,7 +60,6 @@ window.CCL_LICHESS = (() => {
     if (d < 30) return `${d} ngày trước`;
     return fmtDate(ms);
   }
-
   function cleanUsername(raw) {
     let u = (raw || "").trim();
     if (u.startsWith("@")) u = u.slice(1).trim();
@@ -74,11 +71,9 @@ window.CCL_LICHESS = (() => {
     }
     return u.trim();
   }
-
   function loadRecent() {
     try { return JSON.parse(localStorage.getItem(RECENT_KEY) || "[]"); } catch { return []; }
   }
-
   function saveRecent(u) {
     if (!u) return;
     const list = loadRecent().filter(x => x.toLowerCase() !== u.toLowerCase());
@@ -105,6 +100,7 @@ window.CCL_LICHESS = (() => {
 
   function normalizeGame(raw) {
     const pw = raw.players?.white || {}, pb = raw.players?.black || {};
+    const wa = pw.analysis || null, ba = pb.analysis || null;
     const wName = pw.user?.name || (pw.aiLevel ? `Stockfish L${pw.aiLevel}` : "Ẩn danh");
     const bName = pb.user?.name || (pb.aiLevel ? `Stockfish L${pb.aiLevel}` : "Ẩn danh");
     const moves = raw.moves || "";
@@ -120,7 +116,11 @@ window.CCL_LICHESS = (() => {
       status: raw.status || "",
       winner: raw.winner || "",
       whiteName: wName, whiteTitle: pw.user?.title || "", whiteRating: pw.rating || 0, whiteDiff: pw.ratingDiff ?? null,
+      whiteAcc: wa?.accuracy ?? null, whiteAcpl: wa?.acpl ?? null,
+      whiteInacc: wa?.inaccuracy ?? null, whiteMistake: wa?.mistake ?? null, whiteBlunder: wa?.blunder ?? null,
       blackName: bName, blackTitle: pb.user?.title || "", blackRating: pb.rating || 0, blackDiff: pb.ratingDiff ?? null,
+      blackAcc: ba?.accuracy ?? null, blackAcpl: ba?.acpl ?? null,
+      blackInacc: ba?.inaccuracy ?? null, blackMistake: ba?.mistake ?? null, blackBlunder: ba?.blunder ?? null,
       eco: raw.opening?.eco || "",
       openingName: raw.opening?.name || "",
       moves,
@@ -130,9 +130,9 @@ window.CCL_LICHESS = (() => {
     };
   }
 
-  async function fetchGames(username, { perf="standard", color="all", rated="all", oldest=false, max=15 } = {}) {
+  async function fetchGames(username, { perf="standard", color="all", rated="all", oldest=false, max=15, includePgn=true } = {}) {
     const enc = encodeURIComponent(username);
-    let url = `${BASE}/api/games/user/${enc}?max=${max}&pgnInJson=true&opening=true&clocks=false&evals=false&sort=${oldest ? "dateAsc" : "dateDesc"}`;
+    let url = `${BASE}/api/games/user/${enc}?max=${max}&pgnInJson=${includePgn ? "true" : "false"}&moves=true&opening=true&accuracy=true&clocks=false&evals=false&sort=${oldest ? "dateAsc" : "dateDesc"}`;
     if (perf === "standard") url += "&perfType=ultraBullet,bullet,blitz,rapid,classical,correspondence";
     else if (perf && perf !== "all") url += `&perfType=${encodeURIComponent(perf)}`;
     if (color === "white" || color === "black") url += `&color=${color}`;
@@ -163,10 +163,11 @@ window.CCL_LICHESS = (() => {
     if (!uResp.ok) throw new Error(`Lỗi kết nối Lichess (HTTP ${uResp.status}).`);
     const user = await uResp.json();
 
-    const [stRes, rhRes, firstRes] = await Promise.allSettled([
+    const [stRes, rhRes, firstRes, sampleRes] = await Promise.allSettled([
       fetch(`${BASE}/api/users/status?ids=${enc}&withGameIds=true`).then(r => r.ok ? r.json() : []),
       fetch(`${BASE}/api/user/${enc}/rating-history`).then(r => r.ok ? r.json() : []),
-      user.count?.all > 0 ? fetchGames(user.username, { perf: "standard", oldest: true, max: 1 }) : Promise.resolve([])
+      user.count?.all > 0 ? fetchGames(user.username, { perf: "standard", oldest: true, max: 1, includePgn: true }) : Promise.resolve([]),
+      user.count?.all > 0 ? fetchGames(user.username, { perf: "standard", oldest: false, max: 60, includePgn: false }) : Promise.resolve([])
     ]);
 
     const status = stRes.status === "fulfilled" && Array.isArray(stRes.value) ? stRes.value[0] : null;
@@ -175,7 +176,7 @@ window.CCL_LICHESS = (() => {
       .filter(s => Array.isArray(s.points) && s.points.length)
       .map(s => {
         const pts = s.points.map(([y, m0, d, r]) => ({
-          date: `${String(d).padStart(2,'0')}/${String(m0+1).padStart(2,'0')}/${y}`,
+          date: `${String(d).padStart(2,"0")}/${String(m0+1).padStart(2,"0")}/${y}`,
           ts: Date.UTC(y, m0, d),
           rating: r
         }));
@@ -190,12 +191,294 @@ window.CCL_LICHESS = (() => {
     let firstGame = firstRes.status === "fulfilled" && firstRes.value.length ? firstRes.value[0] : null;
     if (!firstGame && user.count?.all > 0) {
       try {
-        const anyOldest = await fetchGames(user.username, { perf: "all", oldest: true, max: 1 });
+        const anyOldest = await fetchGames(user.username, { perf: "all", oldest: true, max: 1, includePgn: true });
         if (anyOldest.length) firstGame = anyOldest[0];
       } catch {}
     }
 
-    return { user, status, history, firstGame };
+    const playstyleSample = sampleRes.status === "fulfilled" && Array.isArray(sampleRes.value) ? sampleRes.value : [];
+    return { user, status, history, firstGame, playstyleSample };
+  }
+
+  /* ===================== PLAYSTYLE & ACCURACY ANALYZER ===================== */
+  function isSharpOp(name) {
+    const lo = (name || "").toLowerCase();
+    return /gambit|sicilian|king's indian|grünfeld|grunfeld|benoni|dutch|pirc|alekhine|attack|dragon|najdorf|traxler|fried liver|winawer|vienna|scotch|danish|trompowsky|stafford|bird/.test(lo);
+  }
+  function isSolidOp(name) {
+    const lo = (name || "").toLowerCase();
+    return /caro-kann|slav|queen's gambit declined|london|french|berlin|petrov|russian|catalan|nimzo-indian|queen's indian|english|réti|reti|colle|torre|giuoco pianissimo|philidor|exchange|closed/.test(lo);
+  }
+  function normalizeOpGroup(name) {
+    if (!name || !name.trim()) return "Khai cuộc khác";
+    const s = name.trim();
+    const ci = s.indexOf(":");
+    if (ci > 0) {
+      const base = s.slice(0, ci).trim();
+      const rest = s.slice(ci + 1).trim();
+      const cm = rest.indexOf(",");
+      const sub = cm > 0 ? rest.slice(0, cm).trim() : rest;
+      return sub && sub.length <= 26 ? `${base}: ${sub}` : base;
+    }
+    return s;
+  }
+
+  function analyzePlaystyle(username, games) {
+    const r = {
+      total: 0, wins: 0, draws: 0, losses: 0,
+      wGames: 0, wWins: 0, wDraws: 0, bGames: 0, bWins: 0, bDraws: 0,
+      shortN: 0, midN: 0, longN: 0, shortPts: 0, midPts: 0, longPts: 0,
+      winMate: 0, winResign: 0, winTime: 0, lossMate: 0, lossResign: 0, lossTime: 0,
+      avgMoves: 0, whiteOps: [], blackOps: [], insights: []
+    };
+    const wMap = new Map(), bMap = new Map();
+    let mvSum = 0, mvN = 0, sharpN = 0, solidN = 0, gambitN = 0, qWins = 0, qLosses = 0;
+    let accSum = 0, accN = 0, wAccSum = 0, wAccN = 0, bAccSum = 0, bAccN = 0;
+    let minAcc = 101, maxAcc = -1, acplSum = 0, acplN = 0;
+    let inSum = 0, mSum = 0, blSum = 0, errN = 0;
+
+    for (const g of (games || [])) {
+      if (!g.isStandard) continue;
+      r.total++;
+      const isW = g.whiteName.toLowerCase() === username.toLowerCase();
+      const res = !g.winner ? "DRAW" : ((g.winner === "white") === isW ? "WIN" : "LOSS");
+      const pt = res === "WIN" ? 1 : (res === "DRAW" ? 0.5 : 0);
+
+      if (res === "WIN") r.wins++; else if (res === "LOSS") r.losses++; else r.draws++;
+      if (isW) { r.wGames++; if (res === "WIN") r.wWins++; else if (res === "DRAW") r.wDraws++; }
+      else { r.bGames++; if (res === "WIN") r.bWins++; else if (res === "DRAW") r.bDraws++; }
+
+      const fullMoves = Math.ceil((g.plyCount || 0) / 2);
+      if (fullMoves > 0) {
+        mvSum += fullMoves; mvN++;
+        if (fullMoves < 25) { r.shortN++; r.shortPts += pt; if (res === "WIN") qWins++; else if (res === "LOSS") qLosses++; }
+        else if (fullMoves < 45) { r.midN++; r.midPts += pt; }
+        else { r.longN++; r.longPts += pt; }
+      }
+
+      const st = (g.status || "").toLowerCase();
+      if (res === "WIN") {
+        if (st === "mate") r.winMate++; else if (st === "outoftime" || st === "timeout") r.winTime++; else if (st === "resign") r.winResign++;
+      } else if (res === "LOSS") {
+        if (st === "mate") r.lossMate++; else if (st === "outoftime" || st === "timeout") r.lossTime++; else if (st === "resign") r.lossResign++;
+      }
+
+      const gAcc = isW ? g.whiteAcc : g.blackAcc;
+      const gAcpl = isW ? g.whiteAcpl : g.blackAcpl;
+      const gi = isW ? g.whiteInacc : g.blackInacc;
+      const gm = isW ? g.whiteMistake : g.blackMistake;
+      const gb = isW ? g.whiteBlunder : g.blackBlunder;
+      if (gAcc != null && gAcc > 0) {
+        accSum += gAcc; accN++;
+        if (gAcc > maxAcc) maxAcc = gAcc;
+        if (gAcc < minAcc) minAcc = gAcc;
+        if (isW) { wAccSum += gAcc; wAccN++; } else { bAccSum += gAcc; bAccN++; }
+      }
+      if (gAcpl != null && gAcpl >= 0) { acplSum += gAcpl; acplN++; }
+      if (gi != null || gm != null || gb != null) { inSum += gi || 0; mSum += gm || 0; blSum += gb || 0; errN++; }
+
+      const op = normalizeOpGroup(g.openingName);
+      if (isSharpOp(g.openingName)) sharpN++;
+      if (isSolidOp(g.openingName)) solidN++;
+      if ((g.openingName || "").toLowerCase().includes("gambit")) gambitN++;
+      const map = isW ? wMap : bMap;
+      if (!map.has(op)) map.set(op, { eco: g.eco || "", name: op, side: isW ? "cầm Trắng" : "cầm Đen", games: 0, wins: 0, draws: 0, losses: 0, accSum: 0, accN: 0 });
+      const o = map.get(op);
+      o.games++;
+      if (res === "WIN") o.wins++; else if (res === "DRAW") o.draws++; else o.losses++;
+      if (gAcc != null && gAcc > 0) { o.accSum += gAcc; o.accN++; }
+    }
+
+    if (!r.total) return r;
+    const scoreOf = o => o.games ? ((o.wins + 0.5 * o.draws) * 100) / o.games : 0;
+    const sortOps = m => [...m.values()].sort((a, b) => b.games - a.games || scoreOf(b) - scoreOf(a));
+
+    r.avgMoves = mvN ? mvSum / mvN : 0;
+    r.wScorePct = r.wGames ? ((r.wWins + 0.5 * r.wDraws) * 100) / r.wGames : 0;
+    r.bScorePct = r.bGames ? ((r.bWins + 0.5 * r.bDraws) * 100) / r.bGames : 0;
+    r.shortScore = r.shortN ? (r.shortPts * 100) / r.shortN : 0;
+    r.midScore = r.midN ? (r.midPts * 100) / r.midN : 0;
+    r.longScore = r.longN ? (r.longPts * 100) / r.longN : 0;
+
+    r.analyzedN = accN;
+    r.avgAcc = accN ? accSum / accN : null;
+    r.wAvgAcc = wAccN ? wAccSum / wAccN : null;
+    r.bAvgAcc = bAccN ? bAccSum / bAccN : null;
+    r.bestAcc = maxAcc >= 0 ? maxAcc : null;
+    r.worstAcc = minAcc <= 100 ? minAcc : null;
+    r.avgAcpl = acplN ? acplSum / acplN : null;
+    r.avgInacc = errN ? inSum / errN : null;
+    r.avgMistake = errN ? mSum / errN : null;
+    r.avgBlunder = errN ? blSum / errN : null;
+
+    const wAll = sortOps(wMap), bAll = sortOps(bMap);
+    r.whiteOps = wAll.slice(0, 5);
+    r.blackOps = bAll.slice(0, 5);
+
+    let bestW = null, weakOp = null;
+    for (const o of [...wAll, ...bAll]) {
+      if (o.games < 2 || o.name === "Khai cuộc khác") continue;
+      if (!bestW || scoreOf(o) > scoreOf(bestW) || (scoreOf(o) === scoreOf(bestW) && o.games > bestW.games)) bestW = o;
+      if (!weakOp || scoreOf(o) < scoreOf(weakOp) || (scoreOf(o) === scoreOf(weakOp) && o.games > weakOp.games)) weakOp = o;
+    }
+    if (bestW === weakOp) weakOp = null;
+
+    const n = r.total;
+    const sharpRate = sharpN / n, solidRate = solidN / n, gambitRate = gambitN / n;
+    const mateWinRate = r.wins ? r.winMate / r.wins : 0;
+    const quickWinRate = qWins / n, quickLossRate = qLosses / n, drawRate = r.draws / n;
+    const longShare = r.longN / n;
+    const flagLossRate = r.losses ? r.lossTime / r.losses : 0;
+    const flagWinRate = r.wins ? r.winTime / r.wins : 0;
+
+    r.attackScore = clamp(36 + sharpRate * 32 + gambitRate * 25 + mateWinRate * 26 + quickWinRate * 28 + (1 - drawRate) * 10);
+    r.defenseScore = clamp(40 + solidRate * 32 + (1 - quickLossRate) * 24 + drawRate * 22 + (r.avgBlunder != null ? Math.max(-14, (2.2 - r.avgBlunder) * 6) : 0));
+    r.tacticsScore = clamp(38 + mateWinRate * 30 + sharpRate * 22 + (r.shortN >= 3 ? (r.shortScore / 100) * 18 : 10) + (r.avgAcc != null ? (r.avgAcc - 65) * 0.45 : 8));
+    r.endgameScore = clamp(35 + longShare * 25 + (r.longN >= 2 ? (r.longScore / 100) * 38 : (r.avgMoves / 60) * 25) + (r.avgAcc != null ? (r.avgAcc - 65) * 0.30 : 6));
+    r.timeScore = clamp(68 - flagLossRate * 48 + flagWinRate * 22);
+    r.accScore = r.avgAcc != null ? clamp(r.avgAcc) : null;
+    r.attackBalance = Math.max(15, Math.min(85, Math.round(50 + (r.attackScore - r.defenseScore) * 0.9)));
+
+    if (gambitRate >= 0.22 && r.attackScore >= 68) { r.archetype = "Chuyên gia Gambit & Săn Vua"; r.tag = "TẤN CÔNG MẠO HIỂM"; }
+    else if (r.attackBalance >= 58 && r.attackScore >= 65) { r.archetype = "Chiến binh Tấn công Sắc bén"; r.tag = "THIÊN VỀ TẤN CÔNG"; }
+    else if (r.attackBalance <= 43 && r.defenseScore >= 65) { r.archetype = "Pháo đài Phòng thủ Kiên cố"; r.tag = "THIÊN VỀ PHÒNG THỦ"; }
+    else if (r.endgameScore >= 72 && r.avgMoves >= 38) { r.archetype = "Cao thủ Tàn cuộc Bền bỉ"; r.tag = "MẠNH TÀN CUỘC"; }
+    else if (r.avgAcc != null && r.avgAcc >= 85) { r.archetype = "Kỳ thủ Chuẩn xác & Toàn diện"; r.tag = "TOÀN DIỆN — ĐỘ CHÍNH XÁC CAO"; }
+    else if (quickWinRate >= 0.25) { r.archetype = "Sát thủ Tốc chiến Trung cuộc"; r.tag = "CHỦ ĐỘNG — QUYẾT ĐOÁN"; }
+    else { r.archetype = "Kỳ thủ Toàn diện Cân bằng"; r.tag = "CÂN BẰNG CÔNG — THỦ"; }
+
+    if (r.attackBalance >= 58) r.insights.push(`Lối đánh thiên về Tấn công (${r.attackBalance}%): hay chọn thế cờ sắc bén/bất đối xứng và dứt điểm bằng chiếu hết (${r.winMate}/${Math.max(1, r.wins)} trận thắng).`);
+    else if (r.attackBalance <= 43) r.insights.push(`Lối đánh thiên về Phòng thủ — Vị trí (${100 - r.attackBalance}% chắc chắn): hạn chế thua sớm dưới 25 nước và ưu tiên cấu trúc vững vàng.`);
+    else r.insights.push(`Lối đánh cân bằng giữa Tấn công (${r.attackScore}) và Phòng thủ (${r.defenseScore}), linh hoạt theo thế trận.`);
+
+    if (r.avgAcc != null) {
+      const acplTxt = r.avgAcpl != null ? ` · ACPL ${r.avgAcpl.toFixed(0)}` : "";
+      const errTxt = r.avgBlunder != null ? ` (TB ${r.avgBlunder.toFixed(1)} nước ?? và ${r.avgMistake.toFixed(1)} nước ? mỗi ván)` : "";
+      r.insights.push(`Độ chính xác nước đi trung bình đạt ${r.avgAcc.toFixed(1)}%${acplTxt}${errTxt} qua ${r.analyzedN} ván được Lichess chấm máy.`);
+    } else {
+      r.insights.push(`Các ván gần nhất chưa có dữ liệu chấm máy trên Lichess — bấm "Phân tích" ở bất kỳ ván nào bên dưới để chấm trực tiếp bằng Stockfish!`);
+    }
+    if (bestW) r.insights.push(`Vũ khí hiệu quả nhất (${bestW.side}): ${bestW.eco ? "[" + bestW.eco + "] " : ""}${bestW.name} (đạt ${scoreOf(bestW).toFixed(0)}% điểm trong ${bestW.games} ván).`);
+    if (weakOp && scoreOf(weakOp) < 48) r.insights.push(`Khai cuộc hay mất điểm (${weakOp.side}): ${weakOp.eco ? "[" + weakOp.eco + "] " : ""}${weakOp.name} (chỉ đạt ${scoreOf(weakOp).toFixed(0)}% điểm trong ${weakOp.games} ván — nên ôn thêm).`);
+    if (flagLossRate >= 0.35 && r.lossTime >= 3) r.insights.push(`Lưu ý quản lý thời gian: ${(flagLossRate * 100).toFixed(0)}% trận thua (${r.lossTime}/${r.losses}) do hết giờ — cần đẩy nhịp ở trung cuộc.`);
+    else if (r.longN >= 4) r.insights.push(`Độ dài trung bình ${r.avgMoves.toFixed(0)} nước/ván; trong ${r.longN} ván tàn cuộc (>=45 nước) đạt ${r.longScore.toFixed(0)}% điểm.`);
+
+    return r;
+  }
+
+  function renderPlaystyleCardHtml(username, sample) {
+    const ps = analyzePlaystyle(username, sample);
+    if (!ps.total) return "";
+
+    const metricBox = (label, score, col, valStr) => `
+      <div class="rounded-xl p-2.5 bg-[#1c2630] border border-[#283542] space-y-1.5">
+        <div class="flex justify-between items-center text-[11px] font-bold">
+          <span class="text-[#dce8f5]">${label}</span>
+          <span class="mono font-black" style="color:${col}">${valStr || (score + "/100")}</span>
+        </div>
+        <div class="h-1.5 bg-[#0c1218] rounded-full overflow-hidden">
+          <div class="h-full rounded-full" style="width:${Math.max(0, Math.min(100, score))}%;background:${col}"></div>
+        </div>
+      </div>`;
+
+    const repListHtml = (title, list, sub, col) => `
+      <div class="rounded-xl p-3 bg-[#1c2630] border border-[#283542] space-y-2">
+        <div class="flex justify-between items-center gap-2 text-xs">
+          <strong style="color:${col}">${title}</strong>
+          <span class="text-[11px] text-[#96a7ba] font-bold">${sub}</span>
+        </div>
+        ${list.length ? list.map(o => {
+          const sc = ((o.wins + 0.5 * o.draws) * 100) / Math.max(1, o.games);
+          const scCol = sc >= 58 ? "#86efac" : (sc <= 42 ? "#fca5a5" : "#cbd5e1");
+          const accTxt = o.accN ? ` · CX ${(o.accSum / o.accN).toFixed(0)}%` : "";
+          const wp = (o.wins * 100 / o.games).toFixed(1), dp = (o.draws * 100 / o.games).toFixed(1), lp = (o.losses * 100 / o.games).toFixed(1);
+          return `<div class="space-y-1">
+            <div class="flex justify-between items-center gap-2 text-[11.5px]">
+              <span class="text-white font-bold truncate">${o.eco ? `<span class="text-[#5eead4] mono">[${esc(o.eco)}]</span> ` : ""}${esc(o.name)}</span>
+              <span class="mono font-bold shrink-0" style="color:${scCol}">${o.games} ván · ${sc.toFixed(0)}%${accTxt}</span>
+            </div>
+            <div class="h-1.5 rounded-full overflow-hidden flex bg-[#0c1218]">
+              <div style="width:${wp}%;background:#22c55e"></div>
+              <div style="width:${dp}%;background:#64748b"></div>
+              <div style="width:${lp}%;background:#ef4444"></div>
+            </div>
+          </div>`;
+        }).join("") : `<div class="text-xs text-[#96a7ba]">Chưa đủ dữ liệu khai cuộc.</div>`}
+      </div>`;
+
+    return `<div class="card p-4 border-l-4 border-l-[#a855f7] space-y-3.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-xs font-extrabold uppercase tracking-wider text-[#d8b4fe]">🎯 Phân tích Lối chơi &amp; Độ chính xác</span>
+          <span class="px-2.5 py-0.5 rounded-full text-[10.5px] font-black bg-[#241538] border border-[#a855f7] text-[#e9d5ff]">${esc(ps.tag)}</span>
+        </div>
+        <span class="text-[11px] text-[#96a7ba]">Tổng hợp từ ${ps.total} ván tiêu chuẩn gần nhất</span>
+      </div>
+
+      <div class="text-lg font-black text-white">${esc(ps.archetype)}</div>
+
+      <!-- Attack vs Defense Balance Bar -->
+      <div class="space-y-1">
+        <div class="flex justify-between text-[11.5px] font-bold">
+          <span class="text-[#a5d8f3]">🛡 Phòng thủ / Chắc chắn: ${100 - ps.attackBalance}%</span>
+          <span class="text-[#fb923c]">⚔ Tấn công / Sắc bén: ${ps.attackBalance}%</span>
+        </div>
+        <div class="relative h-3 rounded-full overflow-hidden flex bg-[#0c1218]">
+          <div style="width:${100 - ps.attackBalance}%;background:#3888d4"></div>
+          <div style="width:${ps.attackBalance}%;background:#f97316"></div>
+          <div class="absolute top-0 bottom-0 left-1/2 w-[2px] bg-white/90"></div>
+        </div>
+      </div>
+
+      <!-- 6 Playstyle Metric Bars -->
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+        ${metricBox("Tấn công / Chủ động", ps.attackScore, "#fb923c")}
+        ${metricBox("Phòng thủ / Vững chắc", ps.defenseScore, "#a5d8f3")}
+        ${metricBox("Chiến thuật / Đột biến", ps.tacticsScore, "#d8b4fe")}
+        ${metricBox("Tàn cuộc / Bền bỉ", ps.endgameScore, "#f0c15c")}
+        ${metricBox("Độ chính xác nước đi", ps.accScore || 0, "#5eead4", ps.avgAcc != null ? ps.avgAcc.toFixed(1) + "%" : "Chưa chấm")}
+        ${metricBox("Quản lý thời gian", ps.timeScore, "#86efac")}
+      </div>
+
+      <!-- Accuracy & Error Breakdown -->
+      <div class="rounded-xl p-3 bg-[#1c2630] border border-[#283542] text-xs space-y-1">
+        ${ps.avgAcc != null ? `
+          <div class="flex flex-wrap items-center gap-3 font-bold">
+            <span class="text-[#5eead4] text-sm font-black">Độ chính xác TB: ${ps.avgAcc.toFixed(1)}%</span>
+            ${ps.wAvgAcc != null ? `<span class="text-white">Trắng: ${ps.wAvgAcc.toFixed(1)}%</span>` : ""}
+            ${ps.bAvgAcc != null ? `<span class="text-[#a5d8f3]">Đen: ${ps.bAvgAcc.toFixed(1)}%</span>` : ""}
+            ${ps.avgAcpl != null ? `<span class="text-[#f0c15c]">ACPL TB: ${ps.avgAcpl.toFixed(0)}</span>` : ""}
+          </div>
+          <div class="flex flex-wrap items-center gap-3 text-[11px] text-[#96a7ba]">
+            <span>Nguồn: Lichess Stockfish (${ps.analyzedN} ván)</span>
+            ${ps.avgBlunder != null ? `<span class="text-[#fca5a5] font-bold">• TB lỗi/ván: ${ps.avgInacc.toFixed(1)} ?! · ${ps.avgMistake.toFixed(1)} ? · ${ps.avgBlunder.toFixed(1)} ??</span>` : ""}
+            ${ps.bestAcc != null && ps.worstAcc != null ? `<span>• Cao nhất ${ps.bestAcc.toFixed(0)}% / Thấp nhất ${ps.worstAcc.toFixed(0)}%</span>` : ""}
+          </div>`
+        : `<div class="text-[#f0c15c] font-bold">Chưa có ván nào được chấm máy sẵn trên Lichess trong ${ps.total} ván gần nhất — hãy bấm "Phân tích" trên bất kỳ ván nào bên dưới để chấm độ chính xác bằng Stockfish!</div>`}
+      </div>
+
+      <!-- White vs Black Opening Repertoire -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        ${repListHtml("♔ Khai cuộc hay dùng — Cầm TRẮNG", ps.whiteOps, `${ps.wGames} ván · Điểm ${ps.wScorePct.toFixed(0)}%`, "#ffffff")}
+        ${repListHtml("♚ Phòng thủ hay dùng — Cầm ĐEN", ps.blackOps, `${ps.bGames} ván · Điểm ${ps.bScorePct.toFixed(0)}%`, "#a5d8f3")}
+      </div>
+
+      <!-- Phase Performance + Coach Insights -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+        <div class="rounded-xl p-3 bg-[#1c2630] border border-[#283542] space-y-1.5">
+          <div class="text-[11px] font-extrabold uppercase text-[#96a7ba]">Hiệu suất theo Độ dài &amp; Cách kết thúc</div>
+          <div class="text-[#d6e2ee]">• Ván ngắn (&lt;25 nước — Khai cuộc/Bẫy): <strong>${ps.shortN} ván</strong> · ${ps.shortScore.toFixed(0)}% điểm</div>
+          <div class="text-[#d6e2ee]">• Trung cuộc (25–44 nước): <strong>${ps.midN} ván</strong> · ${ps.midScore.toFixed(0)}% điểm</div>
+          <div class="text-[#d6e2ee]">• Tàn cuộc (&ge;45 nước): <strong>${ps.longN} ván</strong> · ${ps.longScore.toFixed(0)}% điểm (TB ${ps.avgMoves.toFixed(1)} nước)</div>
+          <div class="text-[#86efac]">• Cách thắng: Chiếu hết ${ps.winMate} · Đối thủ xin thua ${ps.winResign} · Hết giờ ${ps.winTime}</div>
+          <div class="text-[#fca5a5]">• Cách thua: Bị chiếu hết ${ps.lossMate} · Xin thua ${ps.lossResign} · Hết giờ ${ps.lossTime}</div>
+        </div>
+        <div class="rounded-xl p-3 bg-[#1c2630] border border-[#283542] space-y-1.5">
+          <div class="text-[11px] font-extrabold uppercase text-[#5eead4]">Nhận xét HLV về lối đánh</div>
+          ${ps.insights.map(s => `<div class="text-[#dce8f5] leading-relaxed">• ${esc(s)}</div>`).join("")}
+        </div>
+      </div>
+    </div>`;
   }
 
   function renderRatingChartSvg(series) {
@@ -211,7 +494,7 @@ window.CCL_LICHESS = (() => {
     const hi = Math.max(lo + 100, Math.ceil((series.peak.rating + padR) / 50) * 50);
     const minT = pts[0].ts, spanT = Math.max(1, pts[pts.length - 1].ts - minT);
 
-    const coords = pts.map((p, i) => [
+    const coords = pts.map(p => [
       pts.length === 1 ? pL + pw / 2 : pL + ((p.ts - minT) / spanT) * pw,
       pT + (1 - (p.rating - lo) / (hi - lo)) * ph,
       p
@@ -263,8 +546,8 @@ window.CCL_LICHESS = (() => {
     containerEl.innerHTML = `
       <div class="card p-4 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="font-extrabold text-[15px] text-white flex items-center gap-2">🌐 Tra cứu Hồ sơ &amp; Lịch sử Đấu Lichess</div>
-          <span class="text-[11px] text-[#96a7ba]">Kết nối trực tiếp Lichess Public API · Không cần đăng nhập</span>
+          <div class="font-extrabold text-[15px] text-white flex items-center gap-2">🌐 Tra cứu Hồ sơ, Phân tích Lối chơi &amp; Lịch sử Đấu Lichess</div>
+          <span class="text-[11px] text-[#96a7ba]">Lichess Public API · Tự động phân tích 60 ván gần nhất</span>
         </div>
         <div class="flex flex-wrap gap-2">
           <input id="lcUserInput" type="text" placeholder="Nhập tên tài khoản Lichess (vd: DrNykterstein) hoặc dán link lichess.org/@/..."
@@ -318,10 +601,10 @@ window.CCL_LICHESS = (() => {
 
     function renderGuide() {
       bodyEl.innerHTML = `<div class="card p-5 space-y-2 text-xs text-[#cfd9e6]">
-        <div class="text-sm font-extrabold text-white">Xem trọn bộ hồ sơ Lichess ngay trên trình duyệt</div>
+        <div class="text-sm font-extrabold text-white">Xem trọn bộ Hồ sơ &amp; Phân tích Lối chơi Lichess</div>
         <div>• Nhập tên tài khoản Lichess của bạn hoặc bất kỳ kỳ thủ nào ở ô trên rồi bấm <strong>Tìm hồ sơ</strong>.</div>
-        <div>• Xem ngay thông số Elo tất cả thể loại (Bullet, Blitz, Rapid, Classical, Puzzle), tỷ lệ Thắng/Hòa/Thua, thời gian chơi &amp; biểu đồ lịch sử Elo.</div>
-        <div>• Tự động lấy <strong>Ván đấu đầu tiên trên Lichess</strong>, duyệt lịch sử đấu theo <em>Mới nhất</em> hoặc <em>Từ ván đầu tiên</em> và bấm <strong>Phân tích</strong> 1 chạm!</div>
+        <div>• Tự động phân tích <strong>60 ván gần nhất</strong>: <strong>Xu hướng Phòng thủ ↔ Tấn công</strong>, <strong>6 chỉ số lối chơi</strong>, <strong>Độ chính xác % &amp; ACPL</strong>, và <strong>Kho khai cuộc hay dùng (tách Trắng / Đen)</strong>.</div>
+        <div>• Xem ngay <strong>Ván đấu đầu tiên trên Lichess</strong>, duyệt lịch sử đấu theo <em>Mới nhất</em> / <em>Từ ván đầu tiên</em> và bấm <strong>Phân tích</strong> 1 chạm!</div>
       </div>`;
     }
 
@@ -336,6 +619,9 @@ window.CCL_LICHESS = (() => {
       const modeTxt = `${perfLabel(g.perf || g.speed)}${g.timeControl ? " " + g.timeControl : ""}${!g.isStandard ? " (" + perfLabel(g.variant) + ")" : ""}`;
       const canAnalyze = g.isStandard && g.pgn && g.pgn.trim().length > 0;
       const gKey = isFirstCard ? "FIRST" : g.id;
+      const gAcc = isW ? g.whiteAcc : g.blackAcc;
+      const gAcpl = isW ? g.whiteAcpl : g.blackAcpl;
+      const accCol = gAcc >= 85 ? "#5eead4" : (gAcc >= 70 ? "#86efac" : (gAcc >= 55 ? "#f0c15c" : "#fca5a5"));
 
       return `<div class="rounded-xl p-3 bg-[#1c2630] border border-[#283542] border-l-4 flex flex-wrap items-center justify-between gap-3" style="border-left-color:${col}">
         <div class="space-y-1 min-w-[260px] flex-1">
@@ -344,6 +630,7 @@ window.CCL_LICHESS = (() => {
             <span class="font-bold text-[#5eead4]">${esc(modeTxt)}</span>
             <span class="text-[#96a7ba]">• ${g.rated ? "Tính Elo" : "Giao hữu"}</span>
             ${g.plyCount ? `<span class="text-[#96a7ba]">• ${Math.ceil(g.plyCount/2)} nước</span>` : ""}
+            ${gAcc ? `<span class="px-1.5 py-0.5 rounded font-black bg-[#0d141c]" style="color:${accCol};border:1px solid ${accCol}66">CX ${gAcc}%${gAcpl != null ? " · ACPL " + gAcpl : ""}</span>` : ""}
             ${g.status ? `<span class="text-[#c8d6e5]">• ${esc(statusVi(g.status))}</span>` : ""}
             <span class="text-[#7e92a8]">• ${fmtDateTime(g.createdAt)}</span>
           </div>
@@ -366,7 +653,7 @@ window.CCL_LICHESS = (() => {
 
     function renderAll() {
       if (!curBundle) { renderGuide(); return; }
-      const { user, status, history, firstGame } = curBundle;
+      const { user, status, history, firstGame, playstyleSample } = curBundle;
       const online = !!status?.online;
       const cnt = user.count || {};
       const w = cnt.win || 0, d = cnt.draw || 0, l = cnt.loss || 0, tot = Math.max(1, w + d + l);
@@ -381,7 +668,6 @@ window.CCL_LICHESS = (() => {
       if (prof.fideRating) metaParts.push(`FIDE: ${prof.fideRating}`);
       if (prof.uscfRating) metaParts.push(`USCF: ${prof.uscfRating}`);
 
-      // Perfs ordered
       const prefOrder = ["bullet","blitz","rapid","classical","puzzle","ultraBullet","correspondence","chess960"];
       const perfsObj = user.perfs || {};
       const perfList = [];
@@ -401,7 +687,6 @@ window.CCL_LICHESS = (() => {
       }
       const activeSeries = history.find(h => h.name.toLowerCase() === (selectedPerf || "").toLowerCase()) || history[0] || null;
 
-      // Batch stats for loaded games
       let bw = 0, bd = 0, bl = 0, netDiff = 0;
       const opMap = {};
       for (const g of curGames) {
@@ -417,6 +702,7 @@ window.CCL_LICHESS = (() => {
         }
       }
       const topOps = Object.entries(opMap).sort((a,b) => b[1] - a[1]).slice(0, 3).map(([k,v]) => `${k} (${v})`).join(" • ");
+      const sampleForStyle = playstyleSample && playstyleSample.length ? playstyleSample : curGames;
 
       bodyEl.innerHTML = `
         <!-- 1. PLAYER HEADER -->
@@ -488,7 +774,10 @@ window.CCL_LICHESS = (() => {
           ${renderRatingChartSvg(activeSeries)}
         </div>` : ""}
 
-        <!-- 4. FIRST GAME HIGHLIGHT -->
+        <!-- 4. PLAYSTYLE & ACCURACY ANALYTICS -->
+        ${renderPlaystyleCardHtml(user.username, sampleForStyle)}
+
+        <!-- 5. FIRST GAME HIGHLIGHT -->
         ${firstGame ? `<div class="card p-4 border-l-4 border-l-[#f0c15c] space-y-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-xs font-extrabold uppercase tracking-wider text-[#f0c15c]">👑 Ván đấu đầu tiên trên Lichess (${fmtDateTime(firstGame.createdAt)})</span>
@@ -497,7 +786,7 @@ window.CCL_LICHESS = (() => {
           ${gameCardHtml(firstGame, user.username, true)}
         </div>` : ""}
 
-        <!-- 5. MATCH HISTORY + FILTERS -->
+        <!-- 6. MATCH HISTORY + FILTERS -->
         <div class="card p-4 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-xs font-extrabold uppercase tracking-wider text-white">🕘 Lịch sử Đấu của ${esc(user.username)} (${curGames.length} ván)</span>
@@ -554,7 +843,6 @@ window.CCL_LICHESS = (() => {
         </div>
       `;
 
-      // Wire events
       bodyEl.querySelectorAll("[data-lc-perf]").forEach(el => el.onclick = () => {
         const k = el.dataset.lcPerf;
         if (history.some(h => h.name.toLowerCase() === k.toLowerCase())) {
@@ -599,12 +887,12 @@ window.CCL_LICHESS = (() => {
       const q = cleanUsername(raw);
       if (!q) { setStatus("err", "Vui lòng nhập tên tài khoản Lichess trước khi tìm."); return; }
       btnSearch.disabled = true;
-      setStatus("ok", `Đang tải hồ sơ, biểu đồ Elo, ván đầu tiên & lịch sử đấu của "${q}" từ Lichess...`);
+      setStatus("ok", `Đang tải hồ sơ, biểu đồ Elo & phân tích lối chơi 60 ván gần nhất của "${q}"...`);
       try {
         const bundle = await fetchBundle(q);
         const games = await fetchGames(bundle.user.username, {
           perf: filterState.perf, color: filterState.color, rated: filterState.rated,
-          oldest: filterState.sort === "asc", max: filterState.max
+          oldest: filterState.sort === "asc", max: filterState.max, includePgn: true
         });
         curBundle = bundle;
         curGames = games;
@@ -628,7 +916,7 @@ window.CCL_LICHESS = (() => {
       try {
         curGames = await fetchGames(curBundle.user.username, {
           perf: filterState.perf, color: filterState.color, rated: filterState.rated,
-          oldest: filterState.sort === "asc", max: filterState.max
+          oldest: filterState.sort === "asc", max: filterState.max, includePgn: true
         });
         setStatus("", "");
         renderAll();
