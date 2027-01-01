@@ -272,12 +272,72 @@
   }
 
   /*************************************************************************
-   * 2. DUAL-SIDE ECO DATABASE + TRANSPOSITION MATCHING
+   * 2. DUAL-SIDE ECO DATABASE (3,865+ VARIATIONS + O(1) TRANSPOSITION MAP)
    *************************************************************************/
-  const ECO_ENTRIES = [];
+  const ECO_SEQ_MAP = new Map();
   const ECO_FEN_MAP = new Map();
+  const ECO_CURATED_MAP = new Map();
+
+  function inferViFamily(baseName) {
+    const lo = baseName.toLowerCase();
+    if (lo.includes("sicilian")) return "Phòng thủ Sicilian";
+    if (lo.includes("french")) return "Phòng thủ Pháp";
+    if (lo.includes("caro-kann")) return "Phòng thủ Caro-Kann";
+    if (lo.includes("ruy lopez") || lo.includes("spanish")) return "Ván cờ Tây Ban Nha";
+    if (lo.includes("italian") || lo.includes("giuoco") || lo.includes("evans")) return "Ván cờ Ý (Italian Game)";
+    if (lo.includes("scotch")) return "Ván cờ Scotland";
+    if (lo.includes("russian") || lo.includes("petrov")) return "Phòng thủ Petrov (Nga)";
+    if (lo.includes("philidor")) return "Phòng thủ Philidor";
+    if (lo.includes("king's gambit")) return "Gambit Vua";
+    if (lo.includes("vienna")) return "Ván cờ Vienna";
+    if (lo.includes("pirc")) return "Phòng thủ Pirc";
+    if (lo.includes("modern")) return "Phòng thủ Hiện đại";
+    if (lo.includes("alekhine")) return "Phòng thủ Alekhine";
+    if (lo.includes("scandinavian")) return "Phòng thủ Scandinavian";
+    if (lo.includes("queen's gambit")) return "Gambit Hậu (Queen's Gambit)";
+    if (lo.includes("slav")) return "Phòng thủ Slav";
+    if (lo.includes("london")) return "Hệ thống London";
+    if (lo.includes("catalan")) return "Khai cuộc Catalan";
+    if (lo.includes("nimzo-indian")) return "Phòng thủ Nimzo-Ấn Độ";
+    if (lo.includes("queen's indian")) return "Phòng thủ Ấn Độ Hậu";
+    if (lo.includes("king's indian")) return "Phòng thủ Ấn Độ Vua";
+    if (lo.includes("grünfeld") || lo.includes("grunfeld")) return "Phòng thủ Grünfeld";
+    if (lo.includes("benoni") || lo.includes("benko")) return "Phòng thủ Benoni / Benko";
+    if (lo.includes("dutch")) return "Phòng thủ Hà Lan";
+    if (lo.includes("english")) return "Khai cuộc Anh (English)";
+    if (lo.includes("réti") || lo.includes("reti") || lo.includes("zukertort")) return "Khai cuộc Réti / Zukertort";
+    if (lo.includes("bird")) return "Khai cuộc Bird";
+    if (lo.includes("polish") || lo.includes("sokolsky")) return "Khai cuộc Ba Lan (1. b4)";
+    if (lo.includes("larsen")) return "Khai cuộc Larsen (1. b3)";
+    if (lo.includes("budapest")) return "Gambit Budapest";
+    if (lo.includes("trompowsky")) return "Tấn công Trompowsky";
+    if (lo.includes("torre")) return "Tấn công Torre";
+    if (lo.includes("colle")) return "Hệ thống Colle";
+    return baseName;
+  }
+
+  function inferEcoStyle(fullName, fallback) {
+    const lo = fullName.toLowerCase();
+    if (lo.includes("countergambit") || lo.includes("trap") || lo.includes("stafford") || lo.includes("traxler") || lo.includes("halloween")) return "Bẫy / Siêu lắt léo (Tricky)";
+    if (lo.includes("gambit")) return "Gambit / Tấn công sắc bén";
+    if (lo.includes("attack") || lo.includes("dragon") || lo.includes("najdorf") || lo.includes("king's indian") || lo.includes("winawer")) return "Sắc bén / Tấn công";
+    if (lo.includes("exchange") || lo.includes("symmetrical")) return "Trao đổi / Cân bằng";
+    if (lo.includes("closed") || lo.includes("london") || lo.includes("slav") || lo.includes("caro-kann") || lo.includes("berlin") || lo.includes("petrov")) return "Chắc chắn / Chiến lược";
+    return fallback;
+  }
+
+  function findCuratedAncestor(moveKey) {
+    const tok = moveKey.split(" ");
+    for (let len = tok.length - 1; len >= 1; len--) {
+      const e = ECO_CURATED_MAP.get(tok.slice(0, len).join(" "));
+      if (e) return e;
+    }
+    return null;
+  }
+
   for (const r of ECO_RAW) {
-    const moves = r[7].trim().split(/\s+/);
+    const moveKey = r[7].trim().replace(/\s+/g, " ");
+    const moves = moveKey.split(" ");
     let st = initState(), ok = true;
     for (const san of moves) {
       const mv = parseSAN(st, san);
@@ -287,28 +347,70 @@
     const entry = {
       eco: r[0], name: r[1], family: r[2], variation: r[3],
       whiteOpening: r[4], blackDefense: r[5], style: r[6],
-      moves, fenKey: ok ? fenKey(toFEN(st)) : null
+      plies: moves.length, curated: true, fenKey: ok ? fenKey(toFEN(st)) : null
     };
-    ECO_ENTRIES.push(entry);
+    ECO_SEQ_MAP.set(moveKey, entry);
+    ECO_CURATED_MAP.set(moveKey, entry);
     if (entry.fenKey) {
       const ex = ECO_FEN_MAP.get(entry.fenKey);
-      if (!ex || entry.moves.length >= ex.moves.length) ECO_FEN_MAP.set(entry.fenKey, entry);
+      if (!ex || entry.plies >= ex.plies) ECO_FEN_MAP.set(entry.fenKey, entry);
     }
   }
 
-  function detectECO(nodes) {
-    const seq = nodes.slice(1).map(n => n.san.replace(/[+#]/g, ""));
-    let best = null, bestPlies = 0;
-    for (const e of ECO_ENTRIES) {
-      if (e.moves.length > seq.length) continue;
-      let ok = true;
-      for (let i = 0; i < e.moves.length; i++) if (seq[i] !== e.moves[i]) { ok = false; break; }
-      if (ok && e.moves.length >= bestPlies) { best = e; bestPlies = e.moves.length; }
+  for (const r of (window.CCL_OPENINGS_EXT || [])) {
+    const [eco, fullName, moveKey, fKey] = r;
+    if (ECO_SEQ_MAP.has(moveKey)) continue;
+    const moves = moveKey.split(" ");
+    const parent = findCuratedAncestor(moveKey);
+    const colon = fullName.indexOf(":");
+    const baseName = colon > 0 ? fullName.slice(0, colon).trim() : fullName;
+    const subVar = colon > 0 ? fullName.slice(colon + 1).trim() : "Biến chính";
+    const loBase = baseName.toLowerCase();
+    const loSub = subVar.toLowerCase();
+    let family, variation, whiteOpening, blackDefense, style;
+    if (parent) {
+      family = parent.family;
+      variation = colon > 0 ? subVar : parent.variation;
+      whiteOpening = (subVar !== "Biến chính" && (loSub.includes("attack") || loSub.includes("gambit") || loSub.includes("system")) && !parent.whiteOpening.includes(subVar))
+        ? `${parent.whiteOpening} — ${subVar}` : parent.whiteOpening;
+      blackDefense = (subVar !== "Biến chính" && (loSub.includes("defense") || loSub.includes("counter") || loSub.includes("declined") || loSub.includes("accepted")) && !parent.blackDefense.includes(subVar))
+        ? `${parent.blackDefense} — ${subVar}` : parent.blackDefense;
+      style = inferEcoStyle(fullName, parent.style);
+    } else {
+      family = inferViFamily(baseName);
+      variation = subVar;
+      const w1 = moves[0] || "", b1 = moves[1] || "";
+      whiteOpening = (loBase.includes("defense") || loBase.includes("countergambit"))
+        ? `${w1 ? "Mở 1. " + w1 : "Khai cuộc trung tâm"} chống ${baseName}${subVar !== "Biến chính" ? " (" + subVar + ")" : ""}`
+        : `${baseName}${subVar !== "Biến chính" ? " — " + subVar : (w1 ? " (1. " + w1 + ")" : "")}`;
+      blackDefense = (loBase.includes("defense") || loBase.includes("countergambit") || loBase.includes("gambit accepted"))
+        ? `${baseName}${subVar !== "Biến chính" ? " — " + subVar : (b1 ? " (1... " + b1 + ")" : "")}`
+        : `${b1 ? "Đáp trả 1... " + b1 : "Phản công linh hoạt"}${subVar !== "Biến chính" ? " (" + subVar + ")" : ""}`;
+      style = inferEcoStyle(fullName, "Cân bằng / Linh hoạt");
     }
-    const maxChk = Math.min(seq.length, 20);
+    const ext = { eco, name: fullName, family, variation, whiteOpening, blackDefense, style, plies: moves.length, curated: false, fenKey: fKey };
+    ECO_SEQ_MAP.set(moveKey, ext);
+    const curF = ECO_FEN_MAP.get(fKey);
+    if (!curF || (!curF.curated && ext.plies > curF.plies)) ECO_FEN_MAP.set(fKey, ext);
+  }
+
+  function detectECO(nodes) {
+    const len = Math.max(0, nodes.length - 1);
+    const maxChk = Math.min(len, 36);
+    const seq = [];
+    const prefixes = [""];
+    for (let i = 0; i < maxChk; i++) {
+      seq.push(nodes[i + 1].san.replace(/[+#]/g, ""));
+      prefixes.push(seq.join(" "));
+    }
+    let best = null, bestPlies = 0;
     for (let ply = maxChk; ply >= 1; ply--) {
+      const e = ECO_SEQ_MAP.get(prefixes[ply]);
+      if (e) { best = e; bestPlies = ply; break; }
+    }
+    for (let ply = maxChk; ply > bestPlies; ply--) {
       const tr = ECO_FEN_MAP.get(fenKey(nodes[ply].fen));
-      if (tr && ply > bestPlies) { best = tr; bestPlies = ply; break; }
+      if (tr) { best = tr; bestPlies = ply; break; }
     }
     if (best) return { ...best, bookPlies: bestPlies };
     const w1 = seq[0] || "", b1 = seq[1] || "";
